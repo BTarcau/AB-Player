@@ -51,7 +51,11 @@ final class ReaderPlayer: RemoteTarget {
         let center = NotificationCenter.default
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.state != .idle else { self?.save(force: true); return }
+                guard let self, self.state != .idle else {
+                    self?.save(force: true)
+                    self?.releaseMemoryWhileSuspended()
+                    return
+                }
                 self.prefetch(burst: true)   // prepare a long run while the app can
                 self.save(force: true)
             }
@@ -323,6 +327,18 @@ final class ReaderPlayer: RemoteTarget {
         engine.pause()
         save(force: true)
         updateNowPlaying()
+        releaseMemoryWhileSuspended()
+    }
+
+    /// Paused with the app in the background (say, from the lock screen): iOS is
+    /// about to suspend us, and it terminates large suspended apps first, which
+    /// takes the lock-screen player with it. So let the voice models and the
+    /// sentences made ahead go; the next play makes them again.
+    private func releaseMemoryWhileSuspended() {
+        guard state == .idle, UIApplication.shared.applicationState == .background else { return }
+        dropAll()
+        PocketEngine.shared.unload()
+        KokoroEngine.shared.unload()
     }
 
     private func startEngine() {

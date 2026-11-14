@@ -193,6 +193,16 @@ final class KokoroEngine: @unchecked Sendable {
         #endif
     }
 
+    /// Frees the models; the next sentence loads them again (a few seconds).
+    func unload() {
+        #if canImport(KokoroTTS)
+        lock.withLock {
+            tts = nil
+            loading = nil
+        }
+        #endif
+    }
+
     /// Loads and warms up the models: a few seconds, or about a minute the first
     /// time, while Core ML compiles them for this iPhone.
     func prepare(voice: String) async throws {
@@ -226,7 +236,8 @@ final class KokoroEngine: @unchecked Sendable {
         }
         do {
             let tts = try await task.value
-            lock.withLock { self.tts = tts }
+            // Keep it only if it wasn't unloaded while loading.
+            lock.withLock { if loading == task { self.tts = tts } }
             return tts
         } catch {
             lock.withLock { loading = nil }

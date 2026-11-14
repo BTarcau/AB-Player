@@ -25,21 +25,24 @@ struct ABPlayerApp: App {
                 .environment(readerSettings)
                 .environment(VoiceStatus.shared)
                 .task {
-                    // Warm up the Kokoro voice in the background so the first sentence is quick.
-                    if readerSettings.source == .kokoro, KokoroEngine.unavailableReason == nil {
-                        let voice = readerSettings.kokoroVoice
-                        Task.detached(priority: .utility) { try? await KokoroEngine.shared.prepare(voice: voice) }
-                    }
-                    if readerSettings.source == .pocket, PocketEngine.unavailableReason == nil {
-                        let voice = readerSettings.pocketVoice
-                        Task.detached(priority: .utility) { try? await PocketEngine.shared.prepare(voice: voice) }
-                    }
                     player.restoreLast()
                     // If an EPUB/PDF was the last thing read, have it ready in the reader too.
                     let lastText = library.books.filter { $0.isText && $0.lastPlayed != nil }.max { $0.lastPlayed! < $1.lastPlayed! }
                     let lastAudio = player.book?.lastPlayed ?? .distantPast
                     if let lastText, lastText.lastPlayed! > lastAudio {
                         UserDefaults.standard.set(true, forKey: "lastOpenedText")
+                        // Warm up the voice so the first sentence is quick. Only when a book
+                        // is being read: the models are hundreds of MB, and an audiobook
+                        // listener paused on the lock screen shouldn't carry them, since
+                        // iOS ends large suspended apps first (and the lock-screen player with them).
+                        if readerSettings.source == .kokoro, KokoroEngine.unavailableReason == nil {
+                            let voice = readerSettings.kokoroVoice
+                            Task.detached(priority: .utility) { try? await KokoroEngine.shared.prepare(voice: voice) }
+                        }
+                        if readerSettings.source == .pocket, PocketEngine.unavailableReason == nil {
+                            let voice = readerSettings.pocketVoice
+                            Task.detached(priority: .utility) { try? await PocketEngine.shared.prepare(voice: voice) }
+                        }
                         await reader.open(lastText)
                     }
                     if ReaderPlayer.spikeRun, let lastText {

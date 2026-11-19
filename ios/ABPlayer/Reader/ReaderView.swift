@@ -18,7 +18,6 @@ struct ReaderView: View {
     @State private var showCast = false
     @State private var currentVisible = true
     @State private var catchUp = 0
-    @State private var nearEnd = false
 
     private var palette: ReaderPalette { ReaderPalette.resolve(settings.theme, scheme) }
 
@@ -27,45 +26,47 @@ struct ReaderView: View {
         ZStack(alignment: .bottom) {
             Color(p.paper).ignoresSafeArea()
             if let chapter = reader.chapter, let book = reader.book {
-                ChapterTextView(
-                    chapter: chapter, chapterIndex: reader.ch, isLast: reader.ch == reader.chapters.count - 1,
-                    bookTitle: book.title, current: reader.s, follow: settings.follow, fade: settings.fadeRead,
+                BookTextView(
+                    chapters: reader.chapters, bookTitle: book.title, place: BookPlace(ch: reader.ch, s: reader.s),
+                    follow: settings.follow, fade: settings.fadeRead,
                     palette: p, font: settings.font, size: settings.fontSize, rules: settings.rules,
                     jumpCount: reader.jumpCount, catchUp: catchUp, readMode: settings.readMode,
-                    onTap: { reader.seek(reader.ch, $0) },
-                    onDoubleTap: { s in
+                    onTap: { reader.seek($0.ch, $0.s) },
+                    onDoubleTap: { place in
                         // Start reading from the sentence that was double-tapped.
-                        reader.seek(reader.ch, s)
+                        reader.seek(place.ch, place.s)
                         if reader.state == .idle { reader.play() }
                     },
                     onUserScroll: { if settings.follow { settings.follow = false } },
                     onVisibility: { currentVisible = $0 },
-                    onReadPosition: { if reader.state == .idle { reader.seek(reader.ch, $0) } },
-                    onNearEnd: { nearEnd = $0 }
+                    onReadPosition: { if reader.state == .idle { reader.seek($0.ch, $0.s) } }
                 )
                 .ignoresSafeArea(edges: .bottom)
                 .safeAreaInset(edge: .top) { topBar(book: book, chapter: chapter, p) }
 
                 if settings.readMode {
-                    readModeBar(p)
-                        .frame(maxWidth: ReadingTextView.measure + 40)
-                } else if !settings.follow && !currentVisible {
-                    Button {
-                        settings.follow = true
-                        catchUp += 1
-                    } label: {
-                        Label("Back to where it's reading", systemImage: "chevron.down")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 16).padding(.vertical, 10)
-                            .background(Color(p.lampDark), in: Capsule())
-                            .foregroundStyle(Color(p.paper))
+                    listenButton(p)
+                        .frame(maxWidth: ReadingTextView.measure + 40, alignment: .trailing)
+                } else {
+                    // The catch-up button sits just above the player, whatever its height.
+                    VStack(spacing: 10) {
+                        if !settings.follow && !currentVisible {
+                            Button {
+                                settings.follow = true
+                                catchUp += 1
+                            } label: {
+                                Label("Back to where it's reading", systemImage: "chevron.down")
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 16).padding(.vertical, 10)
+                                    .background(Color(p.lampDark), in: Capsule())
+                                    .foregroundStyle(Color(p.paper))
+                            }
+                            .transition(.opacity)
+                        }
+                        PlayerCard(palette: p, showVoice: $showVoice, showCast: $showCast, onRead: enterReadMode)
+                            .frame(maxWidth: ReadingTextView.measure + 40)
                     }
-                    .padding(.bottom, 280)
-                }
-                if !settings.readMode {
-                    PlayerCard(palette: p, showVoice: $showVoice, showCast: $showCast, onRead: enterReadMode)
-                        .frame(maxWidth: ReadingTextView.measure + 40)
-                        .transition(.move(edge: .bottom))
+                    .transition(.move(edge: .bottom))
                 }
             } else if reader.isLoading {
                 ProgressView("Opening…").tint(Color(p.ink)).foregroundStyle(Color(p.ink))
@@ -85,7 +86,6 @@ struct ReaderView: View {
         // …as does opening the reader while it's already playing (from the mini player, say).
         .onAppear { if reader.state != .idle && settings.readMode { leaveReadMode() } }
         .animation(.easeInOut(duration: 0.25), value: settings.readMode)
-        .animation(.easeInOut(duration: 0.2), value: nearEnd)
         .animation(.easeInOut(duration: 0.2), value: currentVisible)
         .animation(.easeInOut(duration: 0.2), value: settings.follow)
     }
@@ -103,39 +103,18 @@ struct ReaderView: View {
         if settings.follow { catchUp += 1 } else { settings.follow = true }
     }
 
-    /// In read mode: the next chapter at a chapter's end, and the way back to listening.
-    private func readModeBar(_ p: ReaderPalette) -> some View {
-        HStack(alignment: .center) {
-            Spacer(minLength: 0)
-            if nearEnd && reader.ch + 1 < reader.chapters.count {
-                Button {
-                    nearEnd = false
-                    reader.seek(reader.ch + 1, 0)
-                } label: {
-                    Label("Next chapter", systemImage: "chevron.right")
-                        .labelStyle(TrailingIconLabelStyle())
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 18).padding(.vertical, 11)
-                        .background(Color(p.lampDark), in: Capsule())
-                        .foregroundStyle(Color(p.paper))
-                }
-                .transition(.opacity)
-            }
-            Spacer(minLength: 0)
+    /// In read mode, the way back to listening.
+    private func listenButton(_ p: ReaderPalette) -> some View {
+        Button(action: leaveReadMode) {
+            LampGlyph(kind: .listen)
+                .foregroundStyle(Color(p.paper))
+                .frame(width: 38, height: 38)
+                .frame(width: 62, height: 62)
+                .background(Color(p.lamp), in: Circle())
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
         }
-        .frame(height: 60)
-        .overlay(alignment: .trailing) {
-            Button(action: leaveReadMode) {
-                LampGlyph(kind: .listen)
-                    .foregroundStyle(Color(p.paper))
-                    .frame(width: 38, height: 38)
-                    .frame(width: 62, height: 62)
-                    .background(Color(p.lamp), in: Circle())
-                    .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
-            }
-            .accessibilityLabel("Listen")
-            .accessibilityHint("Brings back the player, from where you've read to")
-        }
+        .accessibilityLabel("Listen")
+        .accessibilityHint("Brings back the player, from where you've read to")
         .padding(.horizontal, 20).padding(.bottom, 10)
     }
 
@@ -193,12 +172,6 @@ private struct PlayerCard: View {
         VStack(spacing: 10) {
             if !status.line.isEmpty {
                 Text(status.line).font(.caption).foregroundStyle(Color(p.inkSoft)).multilineTextAlignment(.center).lineLimit(3)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("NOW").font(.caption2.weight(.heavy)).foregroundStyle(Color(p.brass))
-                Text(TextPipeline.displayText(reader.sentence, settings.rules))
-                    .font(settings.font.font(size: 13.5)).foregroundStyle(Color(p.ink)).lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 10) {
                 Text(Fmt.clock(info.chapterElapsed)).font(.caption.monospacedDigit())
@@ -333,6 +306,22 @@ private struct PlayerCard: View {
 final class ReadingTextView: UITextView {
     static let measure: CGFloat = 680
 
+    /// The text view keeps its text storage only weakly, so this holds it.
+    private var storage: NSTextStorage?
+
+    /// A text view drawn by a `ReadingLayoutManager`.
+    static func make() -> ReadingTextView {
+        let storage = NSTextStorage()
+        let lm = ReadingLayoutManager()
+        storage.addLayoutManager(lm)
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        lm.addTextContainer(container)
+        let tv = ReadingTextView(frame: .zero, textContainer: container)
+        tv.storage = storage
+        return tv
+    }
+
     override func layoutSubviews() {
         let side = max(20, ((bounds.width - Self.measure) / 2).rounded())
         if textContainerInset.left != side {
@@ -343,14 +332,75 @@ final class ReadingTextView: UITextView {
     }
 }
 
-/// The chapter in a UITextView: sentences as ranges that can be highlighted,
-/// faded, tapped and scrolled to without re-laying out the whole chapter.
-struct ChapterTextView: UIViewRepresentable {
-    let chapter: TextChapter
-    let chapterIndex: Int
-    let isLast: Bool
+/// Draws the read text faded and a glow behind the sentence being read while
+/// drawing, so moving them only redraws: changing the text's own attributes
+/// would make it lay out again, from there to the end of the loaded chapters.
+final class ReadingLayoutManager: NSLayoutManager {
+    /// Characters before this are drawn in `fadeColor`.
+    var fadeEnd = 0
+    var fadeColor: UIColor?
+    var glow: NSRange?
+    var glowColor: UIColor?
+    private var fading: UIColor?
+
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        guard let glow, let color = glowColor, let container = textContainers.first else { return }
+        let glyphs = NSIntersectionRange(glyphRange(forCharacterRange: glow, actualCharacterRange: nil), glyphsToShow)
+        guard glyphs.length > 0 else { return }
+        color.setFill()
+        enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                                in: container) { rect, _ in
+            UIRectFillUsingBlendMode(rect.offsetBy(dx: origin.x, dy: origin.y), .normal)
+        }
+    }
+
+    override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        guard let color = fadeColor, fadeEnd > 0, let storage = textStorage else {
+            super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+            return
+        }
+        let edge = fadeEnd >= storage.length ? numberOfGlyphs : glyphIndexForCharacter(at: fadeEnd)
+        let faded = NSIntersectionRange(glyphsToShow, NSRange(location: 0, length: edge))
+        if faded.length > 0 {
+            fading = color
+            super.drawGlyphs(forGlyphRange: faded, at: origin)
+            fading = nil
+        }
+        let rest = NSIntersectionRange(glyphsToShow, NSRange(location: edge, length: max(0, numberOfGlyphs - edge)))
+        if rest.length > 0 { super.drawGlyphs(forGlyphRange: rest, at: origin) }
+    }
+
+    override func showCGGlyphs(_ glyphs: UnsafePointer<CGGlyph>, positions: UnsafePointer<CGPoint>, count glyphCount: Int,
+                               font: UIFont, textMatrix: CGAffineTransform, attributes: [NSAttributedString.Key: Any] = [:],
+                               in context: CGContext) {
+        guard let color = fading else {
+            super.showCGGlyphs(glyphs, positions: positions, count: glyphCount, font: font, textMatrix: textMatrix, attributes: attributes, in: context)
+            return
+        }
+        var faded = attributes
+        faded[.foregroundColor] = color
+        context.setFillColor(color.cgColor)
+        super.showCGGlyphs(glyphs, positions: positions, count: glyphCount, font: font, textMatrix: textMatrix, attributes: faded, in: context)
+    }
+}
+
+/// A place in the book: chapter and sentence.
+struct BookPlace: Equatable {
+    var ch: Int
+    var s: Int
+}
+
+/// The book in one UITextView that scrolls from chapter to chapter. Only a
+/// few chapters are laid out at a time: the next one is added when you're
+/// within two screens of the end of what's loaded (the previous one, scrolling
+/// back), and a chapter is dropped once it's three screens out of view.
+/// Sentences are ranges that can be highlighted, faded, tapped and scrolled to
+/// without laying the text out again.
+struct BookTextView: UIViewRepresentable {
+    let chapters: [TextChapter]
     let bookTitle: String
-    let current: Int
+    let place: BookPlace
     let follow: Bool
     let fade: Bool
     let palette: ReaderPalette
@@ -360,25 +410,27 @@ struct ChapterTextView: UIViewRepresentable {
     let jumpCount: Int
     let catchUp: Int
     let readMode: Bool
-    let onTap: (Int) -> Void
-    let onDoubleTap: (Int) -> Void
+    let onTap: (BookPlace) -> Void
+    let onDoubleTap: (BookPlace) -> Void
     let onUserScroll: () -> Void
     let onVisibility: (Bool) -> Void
     /// In read mode, the sentence at the top of the page once scrolling stops.
-    let onReadPosition: (Int) -> Void
-    /// Whether the end of the chapter is in view.
-    let onNearEnd: (Bool) -> Void
+    let onReadPosition: (BookPlace) -> Void
 
-    static func bottomInset(_ readMode: Bool) -> CGFloat { readMode ? 110 : 280 }
+    static func bottomInset(_ readMode: Bool) -> CGFloat { readMode ? 110 : 240 }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UITextView {
-        let tv = ReadingTextView(usingTextLayoutManager: false)
+        let tv = ReadingTextView.make()
         tv.isEditable = false
         tv.isSelectable = false
         tv.textContainerInset = UIEdgeInsets(top: 22, left: 20, bottom: Self.bottomInset(readMode), right: 20)
         tv.alwaysBounceVertical = true
+        // Exact positions for the chapters loaded above and below (estimates would
+        // make chapters load and drop over and over). Only a few chapters are
+        // ever loaded, so laying them out in full is cheap.
+        tv.layoutManager.allowsNonContiguousLayout = false
         tv.delegate = context.coordinator
         let double = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTapped(_:)))
         double.numberOfTapsRequired = 2
@@ -397,118 +449,274 @@ struct ChapterTextView: UIViewRepresentable {
         if tv.textContainerInset.bottom != Self.bottomInset(readMode) {
             tv.textContainerInset.bottom = Self.bottomInset(readMode)
         }
-        let key = "\(chapterIndex)|\(bookTitle)|\(font.rawValue)|\(size)|\(palette.ink)|\(rules.filterEnabled)|\(String(describing: rules.filterRegex?.pattern))|\(fade)"
-        if key != c.renderKey {
+        let key = "\(bookTitle)|\(chapters.count)|\(font.rawValue)|\(size)|\(palette.ink)|\(rules.filterEnabled)|\(String(describing: rules.filterRegex?.pattern))|\(fade)"
+        if key != c.renderKey || c.segments.isEmpty {
             c.renderKey = key
-            c.build(self)
-            c.highlighted = -1
-            c.highlight(current, self)
-            // Scroll once the text view has its size and the text is laid out.
-            DispatchQueue.main.async {
-                tv.layoutIfNeeded()
-                tv.layoutManager.ensureLayout(for: tv.textContainer)
-                c.scrollToCurrent(animated: false)
-            }
+            c.readMode = readMode
             c.lastJump = jumpCount
             c.lastCatchUp = catchUp
-            c.readMode = readMode
+            c.lastCh = place.ch
+            c.rebuild(around: place.ch)
             return
         }
         if c.readMode && !readMode {
             // Back to listening: stop any fling where it is and pick up from that page,
             // rather than catching up to where the place was before the scroll.
             tv.setContentOffset(tv.contentOffset, animated: false)
-            if let s = c.topSentence(), s != current {
+            // A settle that didn't move the place (audio had started) mustn't swallow the next jump.
+            c.suppressScroll = false
+            if let top = c.topPlace(), top != place {
                 c.lastCatchUp = catchUp
-                DispatchQueue.main.async { onReadPosition(s) }
+                DispatchQueue.main.async { onReadPosition(top) }
             }
         }
         if c.readMode != readMode {
             // Read mode drops the highlight and the fading; redo every sentence.
             c.readMode = readMode
-            c.highlighted = -1
-            c.highlight(current, self)
-        } else if c.highlighted != current { c.highlight(current, self) }
+            c.highlight()
+        } else if c.highlightedPlace != place { c.highlight() }
         if jumpCount != c.lastJump {
             c.lastJump = jumpCount
-            if c.suppressScroll { c.suppressScroll = false } else if follow { c.scrollToCurrent(animated: false) }
+            // A jump to another chapter (from the contents, say) always goes there.
+            let otherChapter = place.ch != c.lastCh
+            if c.suppressScroll { c.suppressScroll = false } else if follow || otherChapter { c.scrollToCurrent(animated: false) }
         } else if catchUp != c.lastCatchUp {
             c.lastCatchUp = catchUp
             c.scrollToCurrent(animated: true)
-        } else if follow, c.lastFollowed != current {
+        } else if follow, c.lastFollowed != place {
             c.scrollToCurrent(animated: true)
         }
+        c.lastCh = place.ch
         c.reportVisibility()
-        c.reportNearEnd()
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
+        /// One loaded chapter: where its text sits in the text view, and its
+        /// sentences' place in `ranges`.
+        struct Segment {
+            var ch: Int
+            var start: Int
+            var length: Int
+            var first: Int
+            var count: Int
+        }
+
         weak var textView: UITextView?
-        var parent: ChapterTextView?
+        var parent: BookTextView?
         var renderKey = ""
+        var segments: [Segment] = []
+        /// Every loaded sentence, in order, as a range of the text view's text.
         var ranges: [NSRange] = []
-        var highlighted = -1
-        var lastFollowed = -1
+        /// Index into `ranges` of the place as last drawn (where it would be, if its chapter isn't loaded).
+        var highlightedPlace: BookPlace?
+        var lastFollowed: BookPlace?
         var lastJump = 0
         var lastCatchUp = 0
+        var lastCh = 0
         var suppressScroll = false
         var lastVisible = true
-        var lastNearEnd = false
         /// Set while our own animated scroll runs, so its end isn't taken as the reader moving.
         var ownScroll = false
         var readMode = false
+        private var adjusting = false
+        /// While the status bar's scroll to the top runs.
+        private var systemScroll = false
+        /// From a rebuild until it has scrolled to the place: the old scroll position means nothing.
+        private var rebuilding = false
 
-        func build(_ v: ChapterTextView) {
+        // MARK: Chapters in and out
+
+        /// Starts again with just the place's chapter; its neighbours are added once it's on screen.
+        func rebuild(around ch: Int) {
+            guard let tv = textView, let v = parent, v.chapters.indices.contains(ch) else { return }
+            let (text, rel) = chapterText(ch, v)
+            segments = [Segment(ch: ch, start: 0, length: text.length, first: 0, count: rel.count)]
+            ranges = rel
+            rebuilding = true
+            tv.attributedText = text
+            highlight()
+            // Scroll once the text view has its size and the text is laid out.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let tv = self.textView, let v = self.parent else { return }
+                self.rebuilding = false
+                tv.layoutIfNeeded()
+                tv.layoutManager.ensureLayout(for: tv.textContainer)
+                // The place may have moved to another chapter since (a jump, the audio).
+                guard self.segmentIndex(v.place.ch) != nil else { self.rebuild(around: v.place.ch); return }
+                self.scrollToCurrent(animated: false)
+                self.maintainWindow()
+                // With its neighbours in, the place can sit where it belongs rather
+                // than wherever the edge of a lone chapter allowed.
+                self.scrollToCurrent(animated: false)
+            }
+        }
+
+        /// Adds chapters near the edges of the page and drops the far-off ones.
+        func maintainWindow() {
+            guard !adjusting, !rebuilding, let tv = textView, let v = parent, !segments.isEmpty else { return }
+            adjusting = true
+            defer { adjusting = false }
+            let screen = max(tv.bounds.height, 1)
+            // Above the page only changes while the text is still, so the page doesn't jump mid-flick.
+            let still = !tv.isDragging && !tv.isDecelerating && !ownScroll && !systemScroll
+            for _ in 0..<6 {
+                let top = tv.contentOffset.y + tv.adjustedContentInset.top
+                let bottom = tv.contentOffset.y + tv.bounds.height
+                let first = segments[0], last = segments[segments.count - 1]
+                if last.ch + 1 < v.chapters.count, textBottom() - bottom < 2 * screen {
+                    append(last.ch + 1, v)
+                } else if still, first.ch > 0, top - y(ofChar: 0) < 2 * screen {
+                    prepend(first.ch - 1, v)
+                } else if still, segments.count > 1, y(ofChar: segments[1].start) < top - 3 * screen {
+                    dropFirst()
+                } else if segments.count > 1, y(ofChar: last.start) > bottom + 3 * screen {
+                    dropLast()
+                } else {
+                    break
+                }
+            }
+        }
+
+        // Each edit notes where the page should be, then puts it there once the text
+        // view has caught up: the text view moves the scroll position itself when its
+        // text changes length, so its own position afterwards can't be trusted.
+
+        private func append(_ ch: Int, _ v: BookTextView) {
             guard let tv = textView else { return }
+            let keep = tv.contentOffset.y
+            let (text, rel) = chapterText(ch, v)
+            let start = tv.textStorage.length
+            tv.textStorage.append(text)
+            segments.append(Segment(ch: ch, start: start, length: text.length, first: ranges.count, count: rel.count))
+            ranges += rel.map { NSRange(location: $0.location + start, length: $0.length) }
+            redrawEverything()
+            restore(keep)
+        }
+
+        private func prepend(_ ch: Int, _ v: BookTextView) {
+            guard let tv = textView else { return }
+            let keep = tv.contentOffset.y
+            let (text, rel) = chapterText(ch, v)
+            let before = y(ofChar: 0)
+            tv.textStorage.insert(text, at: 0)
+            for i in segments.indices {
+                segments[i].start += text.length
+                segments[i].first += rel.count
+            }
+            segments.insert(Segment(ch: ch, start: 0, length: text.length, first: 0, count: rel.count), at: 0)
+            ranges = rel + ranges.map { NSRange(location: $0.location + text.length, length: $0.length) }
+            redrawEverything()
+            // The page moves down by however tall the new chapter is.
+            restore(keep + y(ofChar: text.length) - before)
+        }
+
+        private func dropFirst() {
+            guard let tv = textView else { return }
+            let keep = tv.contentOffset.y
+            let gone = segments.removeFirst()
+            let cut = y(ofChar: gone.length)
+            tv.textStorage.deleteCharacters(in: NSRange(location: 0, length: gone.length))
+            for i in segments.indices {
+                segments[i].start -= gone.length
+                segments[i].first -= gone.count
+            }
+            ranges = ranges.dropFirst(gone.count).map { NSRange(location: $0.location - gone.length, length: $0.length) }
+            redrawEverything()
+            // …and up by however tall the dropped one was.
+            restore(keep - (cut - y(ofChar: 0)))
+        }
+
+        private func dropLast() {
+            guard let tv = textView else { return }
+            let keep = tv.contentOffset.y
+            let gone = segments.removeLast()
+            tv.textStorage.deleteCharacters(in: NSRange(location: gone.start, length: gone.length))
+            ranges.removeLast(gone.count)
+            redrawEverything()
+            restore(keep)
+        }
+
+        /// Lets the text view finish laying out an edit, then puts the page at `y`.
+        private func restore(_ y: CGFloat) {
+            guard let tv = textView else { return }
+            tv.layoutIfNeeded()
+            if abs(tv.contentOffset.y - y) > 0.5 { tv.contentOffset = CGPoint(x: tv.contentOffset.x, y: y) }
+        }
+
+        /// A chapter's text: the book and chapter titles, its paragraphs and,
+        /// after the last chapter, the end of the book. `ranges` are its sentences.
+        private func chapterText(_ ch: Int, _ v: BookTextView) -> (NSAttributedString, [NSRange]) {
+            let chapter = v.chapters[ch]
             let p = v.palette
             let body = v.font.uiFont(size: v.size)
             let para = NSMutableParagraphStyle()
             para.lineHeightMultiple = 1.45
             para.paragraphSpacing = v.size * 0.8
             let out = NSMutableAttributedString()
-            let small = NSMutableParagraphStyle()
-            small.paragraphSpacing = 6
+            let kicker = NSMutableParagraphStyle()
+            kicker.paragraphSpacing = 6
+            kicker.paragraphSpacingBefore = v.size * 2.5   // the gap after the chapter before
             out.append(NSAttributedString(string: v.bookTitle.uppercased() + "\n", attributes: [
-                .font: UIFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: p.inkSoft, .kern: 1.2, .paragraphStyle: small]))
+                .font: UIFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: p.inkSoft, .kern: 1.2, .paragraphStyle: kicker]))
             let titleStyle = NSMutableParagraphStyle()
             titleStyle.paragraphSpacing = v.size
-            out.append(NSAttributedString(string: v.chapter.title + "\n", attributes: [
+            out.append(NSAttributedString(string: chapter.title + "\n", attributes: [
                 .font: v.font.uiFont(size: v.size * 1.25, bold: true), .foregroundColor: p.ink, .paragraphStyle: titleStyle]))
-            ranges = []
-            for pIdx in v.chapter.paragraphStarts.indices {
-                for sIdx in v.chapter.paragraphRange(pIdx) {
-                    let text = TextPipeline.displayText(v.chapter.sentences[sIdx], v.rules)
+            var ranges: [NSRange] = []
+            for pIdx in chapter.paragraphStarts.indices {
+                let paragraph = chapter.paragraphRange(pIdx)
+                for sIdx in paragraph {
+                    let text = TextPipeline.displayText(chapter.sentences[sIdx], v.rules)
                     let start = out.length
                     out.append(NSAttributedString(string: text, attributes: [.font: body, .foregroundColor: p.ink, .paragraphStyle: para]))
                     ranges.append(NSRange(location: start, length: out.length - start))
-                    out.append(NSAttributedString(string: sIdx + 1 < v.chapter.paragraphRange(pIdx).upperBound ? " " : "\n",
+                    out.append(NSAttributedString(string: sIdx + 1 < paragraph.upperBound ? " " : "\n",
                                                   attributes: [.font: body, .paragraphStyle: para]))
                 }
             }
-            let end = NSMutableParagraphStyle()
-            end.alignment = .center
-            end.paragraphSpacingBefore = 20
-            out.append(NSAttributedString(string: v.isLast ? "End of the book" : "End of \(v.chapter.title)", attributes: [
-                .font: UIFont.italicSystemFont(ofSize: 13), .foregroundColor: p.inkSoft, .paragraphStyle: end]))
-            tv.attributedText = out
+            if ch == v.chapters.count - 1 {
+                let end = NSMutableParagraphStyle()
+                end.alignment = .center
+                end.paragraphSpacingBefore = 20
+                out.append(NSAttributedString(string: "End of the book", attributes: [
+                    .font: UIFont.italicSystemFont(ofSize: 13), .foregroundColor: p.inkSoft, .paragraphStyle: end]))
+            }
+            return (out, ranges)
         }
 
-        func highlight(_ current: Int, _ v: ChapterTextView) {
-            guard let storage = textView?.textStorage, !ranges.isEmpty else { return }
-            let p = v.palette
-            storage.beginEditing()
-            let lo = highlighted < 0 ? 0 : min(highlighted, current)
-            let hi = highlighted < 0 ? ranges.count - 1 : max(highlighted, current)
-            for i in max(0, lo)...min(ranges.count - 1, max(0, hi)) {
-                let r = ranges[i]
-                storage.removeAttribute(.backgroundColor, range: r)
-                storage.addAttribute(.foregroundColor, value: (v.fade && !v.readMode && i < current) ? p.inkSoft : p.ink, range: r)
+        // MARK: Places and positions
+
+        func segmentIndex(_ ch: Int) -> Int? { segments.firstIndex { $0.ch == ch } }
+
+        /// The place's index in `ranges`, and whether its chapter is loaded. If it
+        /// isn't, the index is where it would fall, so the fading still works.
+        func index(of place: BookPlace) -> (Int, loaded: Bool) {
+            if let i = segmentIndex(place.ch) {
+                let seg = segments[i]
+                return (seg.first + max(0, min(seg.count - 1, place.s)), true)
             }
-            if !v.readMode, ranges.indices.contains(current) {
-                storage.addAttribute(.backgroundColor, value: p.glow, range: ranges[current])
-            }
-            storage.endEditing()
-            highlighted = current
+            return (segments.filter { $0.ch < place.ch }.reduce(0) { $0 + $1.count }, false)
+        }
+
+        func place(at i: Int) -> BookPlace? {
+            guard let seg = segments.first(where: { i >= $0.first && i < $0.first + $0.count }) else { return nil }
+            return BookPlace(ch: seg.ch, s: i - seg.first)
+        }
+
+        /// Top of the line holding a character, in the text view's content coordinates.
+        private func y(ofChar c: Int) -> CGFloat {
+            guard let tv = textView, tv.textStorage.length > 0 else { return 0 }
+            let lm = tv.layoutManager
+            let g = lm.glyphIndexForCharacter(at: min(c, tv.textStorage.length - 1))
+            return lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil).minY + tv.textContainerInset.top
+        }
+
+        /// Bottom of the loaded text, in content coordinates.
+        private func textBottom() -> CGFloat {
+            guard let tv = textView, tv.textStorage.length > 0 else { return 0 }
+            let lm = tv.layoutManager
+            let g = lm.glyphIndexForCharacter(at: tv.textStorage.length - 1)
+            return lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil).maxY + tv.textContainerInset.top
         }
 
         func rect(_ i: Int) -> CGRect? {
@@ -520,67 +728,100 @@ struct ChapterTextView: UIViewRepresentable {
             return r
         }
 
+        // MARK: Highlight and scrolling
+
+        /// Moves the fading and the glow. They're drawn by the layout manager, so
+        /// this only redraws the text between the old and new places.
+        func highlight() {
+            guard let tv = textView, let lm = tv.layoutManager as? ReadingLayoutManager, let v = parent, !ranges.isEmpty else { return }
+            let length = tv.textStorage.length
+            let (current, loaded) = index(of: v.place)
+            let oldEnd = lm.fadeEnd, oldGlow = lm.glow
+            let showing = !v.readMode
+            lm.fadeColor = v.palette.inkSoft
+            lm.glowColor = v.palette.glow
+            lm.fadeEnd = showing && v.fade ? (current < ranges.count ? ranges[current].location : length) : 0
+            lm.glow = showing && loaded ? ranges[current] : nil
+            func redraw(_ r: NSRange?) {
+                guard let r else { return }
+                let clipped = NSIntersectionRange(r, NSRange(location: 0, length: length))
+                if clipped.length > 0 { lm.invalidateDisplay(forCharacterRange: clipped) }
+            }
+            redraw(NSRange(location: min(oldEnd, lm.fadeEnd), length: abs(oldEnd - lm.fadeEnd)))
+            redraw(oldGlow)
+            redraw(lm.glow)
+            highlightedPlace = v.place
+        }
+
+        /// After the text itself changes, everything is redrawn (no layout).
+        private func redrawEverything() {
+            guard let tv = textView else { return }
+            highlight()
+            tv.layoutManager.invalidateDisplay(forCharacterRange: NSRange(location: 0, length: tv.textStorage.length))
+        }
+
         func scrollToCurrent(animated: Bool) {
-            guard let tv = textView, let v = parent, let r = rect(v.current) else { return }
-            lastFollowed = v.current
+            // A rebuild scrolls to the place itself once it's laid out.
+            guard !rebuilding, let tv = textView, let v = parent else { return }
+            let (i, loaded) = index(of: v.place)
+            // Somewhere not loaded (far off, or dropped while scrolling away): start again there.
+            guard loaded else { rebuild(around: v.place.ch); return }
+            guard let r = rect(i) else { return }
+            lastFollowed = v.place
             let maxY = max(0, tv.contentSize.height - tv.bounds.height + tv.adjustedContentInset.bottom)
             // Listening keeps the sentence a third of the way down; reading puts it at the top of the page.
             let target = v.readMode ? r.minY - 8 : r.minY - tv.bounds.height * 0.35
             let y = min(maxY, max(-tv.adjustedContentInset.top, target))
-            if animated && abs(tv.contentOffset.y - y) > 0.5 { ownScroll = true }
+            // (A jump replaces any animation still running, which then never reports its end.)
+            ownScroll = animated && abs(tv.contentOffset.y - y) > 0.5
+            systemScroll = false
             tv.setContentOffset(CGPoint(x: 0, y: y), animated: animated)
             DispatchQueue.main.asyncAfter(deadline: .now() + (animated ? 0.4 : 0.05)) {
                 self.reportVisibility()
-                self.reportNearEnd()
+                self.maintainWindow()
             }
         }
 
         func reportVisibility() {
-            guard let tv = textView, let v = parent, let r = rect(v.current) else { return }
-            let top = tv.contentOffset.y + tv.adjustedContentInset.top
-            let visible = r.minY > top + 20 && r.maxY < tv.contentOffset.y + tv.bounds.height - 230
+            guard let tv = textView, let v = parent else { return }
+            let (i, loaded) = index(of: v.place)
+            var visible = false
+            if loaded, let r = rect(i) {
+                let top = tv.contentOffset.y + tv.adjustedContentInset.top
+                visible = r.minY > top + 20 && r.maxY < tv.contentOffset.y + tv.bounds.height - 230
+            }
             if visible != lastVisible {
                 lastVisible = visible
                 v.onVisibility(visible)
             }
         }
 
-        func reportNearEnd() {
-            guard let tv = textView, let v = parent else { return }
-            let bottom = tv.contentOffset.y + tv.bounds.height - tv.adjustedContentInset.bottom
-            let near = bottom >= tv.contentSize.height - tv.textContainerInset.bottom - 40
-            if near != lastNearEnd {
-                lastNearEnd = near
-                v.onNearEnd(near)
-            }
-        }
-
         /// In read mode the place follows the page: the first sentence that
         /// starts on screen becomes where listening would pick up.
         func settleReadPosition() {
-            guard let v = parent, v.readMode, let s = topSentence(), s != v.current else { return }
+            guard let v = parent, v.readMode, let top = topPlace(), top != v.place else { return }
             suppressScroll = true
-            v.onReadPosition(s)
+            v.onReadPosition(top)
         }
 
         /// The first sentence that ends below the top of the page.
-        func topSentence() -> Int? {
+        func topPlace() -> BookPlace? {
             guard let tv = textView, !ranges.isEmpty else { return nil }
             let top = tv.contentOffset.y + tv.adjustedContentInset.top + 8
             let pt = CGPoint(x: 1, y: top - tv.textContainerInset.top)
             let idx = tv.layoutManager.characterIndex(for: pt, in: tv.textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
-            // The first sentence ending past the top of the page (the title counts as before the first).
-            return ranges.firstIndex { NSMaxRange($0) > idx } ?? ranges.count - 1
+            // The first sentence ending past the top of the page (a chapter's titles count as before its first).
+            return place(at: ranges.firstIndex { NSMaxRange($0) > idx } ?? ranges.count - 1)
         }
 
         /// The sentence under a tap, if any.
-        private func sentence(at g: UITapGestureRecognizer) -> Int? {
+        private func sentence(at g: UITapGestureRecognizer) -> BookPlace? {
             guard let tv = textView, parent?.readMode != true else { return nil }
             var pt = g.location(in: tv)
             pt.x -= tv.textContainerInset.left
             pt.y -= tv.textContainerInset.top
             let idx = tv.layoutManager.characterIndex(for: pt, in: tv.textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
-            return ranges.firstIndex { NSLocationInRange(idx, $0) || idx == NSMaxRange($0) }
+            return ranges.firstIndex { NSLocationInRange(idx, $0) || idx == NSMaxRange($0) }.flatMap(place(at:))
         }
 
         /// One tap moves the place to the sentence.
@@ -597,29 +838,38 @@ struct ChapterTextView: UIViewRepresentable {
             v.onDoubleTap(s)
         }
 
+        // MARK: Scroll view
+
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             ownScroll = false
+            systemScroll = false
             parent?.onUserScroll()
         }
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard !adjusting else { return }
             reportVisibility()
-            reportNearEnd()
+            maintainWindow()
         }
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-            if !decelerate { settleReadPosition() }
+            if !decelerate { scrollStopped() }
         }
-        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settleReadPosition() }
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { scrollStopped() }
         // Tapping the status bar, and VoiceOver's page scrolls.
-        func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { settleReadPosition() }
-        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-            if ownScroll { ownScroll = false } else { settleReadPosition() }
+        func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+            systemScroll = true
+            return true
         }
-    }
-}
+        func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+            systemScroll = false
+            scrollStopped()
+        }
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            if ownScroll { ownScroll = false; maintainWindow() } else { scrollStopped() }
+        }
 
-/// A label with its icon after the title ("Next chapter ›").
-struct TrailingIconLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 6) { configuration.title; configuration.icon }
+        private func scrollStopped() {
+            maintainWindow()
+            settleReadPosition()
+        }
     }
 }

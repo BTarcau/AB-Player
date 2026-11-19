@@ -18,6 +18,7 @@ struct ReaderView: View {
     @State private var showCast = false
     @State private var currentVisible = true
     @State private var catchUp = 0
+    @State private var nearEnd = false
 
     private var palette: ReaderPalette { ReaderPalette.resolve(settings.theme, scheme) }
 
@@ -30,7 +31,7 @@ struct ReaderView: View {
                     chapter: chapter, chapterIndex: reader.ch, isLast: reader.ch == reader.chapters.count - 1,
                     bookTitle: book.title, current: reader.s, follow: settings.follow, fade: settings.fadeRead,
                     palette: p, font: settings.font, size: settings.fontSize, rules: settings.rules,
-                    jumpCount: reader.jumpCount, catchUp: catchUp,
+                    jumpCount: reader.jumpCount, catchUp: catchUp, readMode: settings.readMode,
                     onTap: { reader.seek(reader.ch, $0) },
                     onDoubleTap: { s in
                         // Start reading from the sentence that was double-tapped.
@@ -38,12 +39,17 @@ struct ReaderView: View {
                         if reader.state == .idle { reader.play() }
                     },
                     onUserScroll: { if settings.follow { settings.follow = false } },
-                    onVisibility: { currentVisible = $0 }
+                    onVisibility: { currentVisible = $0 },
+                    onReadPosition: { if reader.state == .idle { reader.seek(reader.ch, $0) } },
+                    onNearEnd: { nearEnd = $0 }
                 )
                 .ignoresSafeArea(edges: .bottom)
                 .safeAreaInset(edge: .top) { topBar(book: book, chapter: chapter, p) }
 
-                if !settings.follow && !currentVisible {
+                if settings.readMode {
+                    readModeBar(p)
+                        .frame(maxWidth: ReadingTextView.measure + 40)
+                } else if !settings.follow && !currentVisible {
                     Button {
                         settings.follow = true
                         catchUp += 1
@@ -56,8 +62,11 @@ struct ReaderView: View {
                     }
                     .padding(.bottom, 280)
                 }
-                PlayerCard(palette: p, showVoice: $showVoice, showCast: $showCast)
-                    .frame(maxWidth: ReadingTextView.measure + 40)
+                if !settings.readMode {
+                    PlayerCard(palette: p, showVoice: $showVoice, showCast: $showCast, onRead: enterReadMode)
+                        .frame(maxWidth: ReadingTextView.measure + 40)
+                        .transition(.move(edge: .bottom))
+                }
             } else if reader.isLoading {
                 ProgressView("Opening…").tint(Color(p.ink)).foregroundStyle(Color(p.ink))
             }
@@ -68,10 +77,66 @@ struct ReaderView: View {
         .sheet(isPresented: $showVoice) { VoiceSheet() }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showCast) { if let book = reader.book { CharacterVoicesSheet(book: book) } }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { catchUp += 1 } }
+        // Coming back to the app finds the sentence being read (in read mode the page stays put).
+        .onChange(of: scenePhase) { _, phase in if phase == .active && !settings.readMode { catchUp += 1 } }
         .onChange(of: settings.follow) { _, on in if on { catchUp += 1 } }
+        // Playing from the lock screen or headphones brings the player back.
+        .onChange(of: reader.state) { _, state in if state != .idle && settings.readMode { leaveReadMode() } }
+        // …as does opening the reader while it's already playing (from the mini player, say).
+        .onAppear { if reader.state != .idle && settings.readMode { leaveReadMode() } }
+        .animation(.easeInOut(duration: 0.25), value: settings.readMode)
+        .animation(.easeInOut(duration: 0.2), value: nearEnd)
         .animation(.easeInOut(duration: 0.2), value: currentVisible)
         .animation(.easeInOut(duration: 0.2), value: settings.follow)
+    }
+
+    /// Puts the player away so the book can be read on the page, silently.
+    private func enterReadMode() {
+        if reader.state != .idle { reader.pause() }
+        settings.readMode = true
+    }
+
+    /// Brings the player back, from the place the reader has got to.
+    private func leaveReadMode() {
+        settings.readMode = false
+        // Turning follow on brings the sentence into view (see onChange(of: follow)).
+        if settings.follow { catchUp += 1 } else { settings.follow = true }
+    }
+
+    /// In read mode: the next chapter at a chapter's end, and the way back to listening.
+    private func readModeBar(_ p: ReaderPalette) -> some View {
+        HStack(alignment: .center) {
+            Spacer(minLength: 0)
+            if nearEnd && reader.ch + 1 < reader.chapters.count {
+                Button {
+                    nearEnd = false
+                    reader.seek(reader.ch + 1, 0)
+                } label: {
+                    Label("Next chapter", systemImage: "chevron.right")
+                        .labelStyle(TrailingIconLabelStyle())
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 18).padding(.vertical, 11)
+                        .background(Color(p.lampDark), in: Capsule())
+                        .foregroundStyle(Color(p.paper))
+                }
+                .transition(.opacity)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(height: 60)
+        .overlay(alignment: .trailing) {
+            Button(action: leaveReadMode) {
+                LampGlyph(kind: .listen)
+                    .foregroundStyle(Color(p.paper))
+                    .frame(width: 38, height: 38)
+                    .frame(width: 62, height: 62)
+                    .background(Color(p.lamp), in: Circle())
+                    .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+            }
+            .accessibilityLabel("Listen")
+            .accessibilityHint("Brings back the player, from where you've read to")
+        }
+        .padding(.horizontal, 20).padding(.bottom, 10)
     }
 
     private func topBar(book: Book, chapter: TextChapter, _ p: ReaderPalette) -> some View {
@@ -113,6 +178,8 @@ private struct PlayerCard: View {
     let palette: ReaderPalette
     @Binding var showVoice: Bool
     @Binding var showCast: Bool
+    let onRead: () -> Void
+    private static let readWidth: CGFloat = 44
     @State private var store = CastStore.shared
 
     private var castOn: Bool {
@@ -157,9 +224,13 @@ private struct PlayerCard: View {
                 Text("-" + Fmt.clock(max(0, info.chapterTotal - info.chapterElapsed))).font(.caption.monospacedDigit())
             }
             .foregroundStyle(Color(p.inkSoft))
-            // Back, play/pause and forward, on their own row.
-            HStack(spacing: 22) {
+            // Back, play/pause and forward, on their own row, with read mode at the end.
+            HStack(spacing: 0) {
+                // Balances the Read button so the transport stays centred.
+                Color.clear.frame(width: Self.readWidth, height: 1)
+                Spacer(minLength: 0)
                 skipButton(back: true)
+                Spacer(minLength: 6).frame(maxWidth: 22)
                 Button { reader.togglePlay() } label: {
                     ZStack {
                         Circle().fill(Color(p.lamp)).frame(width: 58, height: 58)
@@ -172,7 +243,19 @@ private struct PlayerCard: View {
                     }
                 }
                 .accessibilityLabel(reader.state == .idle ? "Play" : "Pause")
+                Spacer(minLength: 6).frame(maxWidth: 22)
                 skipButton(back: false)
+                Spacer(minLength: 0)
+                Button(action: onRead) {
+                    VStack(spacing: 3) {
+                        LampGlyph(kind: .book).frame(width: 34, height: 18)
+                        Text("Read").font(.system(size: 9, weight: .semibold)).foregroundStyle(Color(p.inkSoft))
+                    }
+                    .frame(width: Self.readWidth, height: 48)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Read without audio")
+                .accessibilityHint("Puts the player away so you can read on the page")
             }
             .foregroundStyle(Color(p.ink))
             // Speed, sleep timer, character voices and the voice, underneath.
@@ -276,10 +359,17 @@ struct ChapterTextView: UIViewRepresentable {
     let rules: TextRules
     let jumpCount: Int
     let catchUp: Int
+    let readMode: Bool
     let onTap: (Int) -> Void
     let onDoubleTap: (Int) -> Void
     let onUserScroll: () -> Void
     let onVisibility: (Bool) -> Void
+    /// In read mode, the sentence at the top of the page once scrolling stops.
+    let onReadPosition: (Int) -> Void
+    /// Whether the end of the chapter is in view.
+    let onNearEnd: (Bool) -> Void
+
+    static func bottomInset(_ readMode: Bool) -> CGFloat { readMode ? 110 : 280 }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -287,7 +377,7 @@ struct ChapterTextView: UIViewRepresentable {
         let tv = ReadingTextView(usingTextLayoutManager: false)
         tv.isEditable = false
         tv.isSelectable = false
-        tv.textContainerInset = UIEdgeInsets(top: 22, left: 20, bottom: 280, right: 20)
+        tv.textContainerInset = UIEdgeInsets(top: 22, left: 20, bottom: Self.bottomInset(readMode), right: 20)
         tv.alwaysBounceVertical = true
         tv.delegate = context.coordinator
         let double = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTapped(_:)))
@@ -304,6 +394,9 @@ struct ChapterTextView: UIViewRepresentable {
         let c = context.coordinator
         c.parent = self
         tv.backgroundColor = palette.paper
+        if tv.textContainerInset.bottom != Self.bottomInset(readMode) {
+            tv.textContainerInset.bottom = Self.bottomInset(readMode)
+        }
         let key = "\(chapterIndex)|\(bookTitle)|\(font.rawValue)|\(size)|\(palette.ink)|\(rules.filterEnabled)|\(String(describing: rules.filterRegex?.pattern))|\(fade)"
         if key != c.renderKey {
             c.renderKey = key
@@ -318,9 +411,24 @@ struct ChapterTextView: UIViewRepresentable {
             }
             c.lastJump = jumpCount
             c.lastCatchUp = catchUp
+            c.readMode = readMode
             return
         }
-        if c.highlighted != current { c.highlight(current, self) }
+        if c.readMode && !readMode {
+            // Back to listening: stop any fling where it is and pick up from that page,
+            // rather than catching up to where the place was before the scroll.
+            tv.setContentOffset(tv.contentOffset, animated: false)
+            if let s = c.topSentence(), s != current {
+                c.lastCatchUp = catchUp
+                DispatchQueue.main.async { onReadPosition(s) }
+            }
+        }
+        if c.readMode != readMode {
+            // Read mode drops the highlight and the fading; redo every sentence.
+            c.readMode = readMode
+            c.highlighted = -1
+            c.highlight(current, self)
+        } else if c.highlighted != current { c.highlight(current, self) }
         if jumpCount != c.lastJump {
             c.lastJump = jumpCount
             if c.suppressScroll { c.suppressScroll = false } else if follow { c.scrollToCurrent(animated: false) }
@@ -331,6 +439,7 @@ struct ChapterTextView: UIViewRepresentable {
             c.scrollToCurrent(animated: true)
         }
         c.reportVisibility()
+        c.reportNearEnd()
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -344,6 +453,10 @@ struct ChapterTextView: UIViewRepresentable {
         var lastCatchUp = 0
         var suppressScroll = false
         var lastVisible = true
+        var lastNearEnd = false
+        /// Set while our own animated scroll runs, so its end isn't taken as the reader moving.
+        var ownScroll = false
+        var readMode = false
 
         func build(_ v: ChapterTextView) {
             guard let tv = textView else { return }
@@ -389,9 +502,9 @@ struct ChapterTextView: UIViewRepresentable {
             for i in max(0, lo)...min(ranges.count - 1, max(0, hi)) {
                 let r = ranges[i]
                 storage.removeAttribute(.backgroundColor, range: r)
-                storage.addAttribute(.foregroundColor, value: (v.fade && i < current) ? p.inkSoft : p.ink, range: r)
+                storage.addAttribute(.foregroundColor, value: (v.fade && !v.readMode && i < current) ? p.inkSoft : p.ink, range: r)
             }
-            if ranges.indices.contains(current) {
+            if !v.readMode, ranges.indices.contains(current) {
                 storage.addAttribute(.backgroundColor, value: p.glow, range: ranges[current])
             }
             storage.endEditing()
@@ -411,9 +524,15 @@ struct ChapterTextView: UIViewRepresentable {
             guard let tv = textView, let v = parent, let r = rect(v.current) else { return }
             lastFollowed = v.current
             let maxY = max(0, tv.contentSize.height - tv.bounds.height + tv.adjustedContentInset.bottom)
-            let y = min(maxY, max(-tv.adjustedContentInset.top, r.minY - tv.bounds.height * 0.35))
+            // Listening keeps the sentence a third of the way down; reading puts it at the top of the page.
+            let target = v.readMode ? r.minY - 8 : r.minY - tv.bounds.height * 0.35
+            let y = min(maxY, max(-tv.adjustedContentInset.top, target))
+            if animated && abs(tv.contentOffset.y - y) > 0.5 { ownScroll = true }
             tv.setContentOffset(CGPoint(x: 0, y: y), animated: animated)
-            DispatchQueue.main.asyncAfter(deadline: .now() + (animated ? 0.4 : 0.05)) { self.reportVisibility() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (animated ? 0.4 : 0.05)) {
+                self.reportVisibility()
+                self.reportNearEnd()
+            }
         }
 
         func reportVisibility() {
@@ -426,9 +545,37 @@ struct ChapterTextView: UIViewRepresentable {
             }
         }
 
+        func reportNearEnd() {
+            guard let tv = textView, let v = parent else { return }
+            let bottom = tv.contentOffset.y + tv.bounds.height - tv.adjustedContentInset.bottom
+            let near = bottom >= tv.contentSize.height - tv.textContainerInset.bottom - 40
+            if near != lastNearEnd {
+                lastNearEnd = near
+                v.onNearEnd(near)
+            }
+        }
+
+        /// In read mode the place follows the page: the first sentence that
+        /// starts on screen becomes where listening would pick up.
+        func settleReadPosition() {
+            guard let v = parent, v.readMode, let s = topSentence(), s != v.current else { return }
+            suppressScroll = true
+            v.onReadPosition(s)
+        }
+
+        /// The first sentence that ends below the top of the page.
+        func topSentence() -> Int? {
+            guard let tv = textView, !ranges.isEmpty else { return nil }
+            let top = tv.contentOffset.y + tv.adjustedContentInset.top + 8
+            let pt = CGPoint(x: 1, y: top - tv.textContainerInset.top)
+            let idx = tv.layoutManager.characterIndex(for: pt, in: tv.textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
+            // The first sentence ending past the top of the page (the title counts as before the first).
+            return ranges.firstIndex { NSMaxRange($0) > idx } ?? ranges.count - 1
+        }
+
         /// The sentence under a tap, if any.
         private func sentence(at g: UITapGestureRecognizer) -> Int? {
-            guard let tv = textView else { return nil }
+            guard let tv = textView, parent?.readMode != true else { return nil }
             var pt = g.location(in: tv)
             pt.x -= tv.textContainerInset.left
             pt.y -= tv.textContainerInset.top
@@ -450,7 +597,29 @@ struct ChapterTextView: UIViewRepresentable {
             v.onDoubleTap(s)
         }
 
-        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { parent?.onUserScroll() }
-        func scrollViewDidScroll(_ scrollView: UIScrollView) { reportVisibility() }
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            ownScroll = false
+            parent?.onUserScroll()
+        }
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            reportVisibility()
+            reportNearEnd()
+        }
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate { settleReadPosition() }
+        }
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settleReadPosition() }
+        // Tapping the status bar, and VoiceOver's page scrolls.
+        func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { settleReadPosition() }
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            if ownScroll { ownScroll = false } else { settleReadPosition() }
+        }
+    }
+}
+
+/// A label with its icon after the title ("Next chapter ›").
+struct TrailingIconLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) { configuration.title; configuration.icon }
     }
 }

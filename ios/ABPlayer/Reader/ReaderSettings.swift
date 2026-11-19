@@ -113,6 +113,8 @@ final class ReaderSettings {
     var theme: ReaderTheme { didSet { d.set(theme.rawValue, forKey: "rd.theme") } }
     var follow: Bool { didSet { d.set(follow, forKey: "rd.follow") } }
     var fadeRead: Bool { didSet { d.set(fadeRead, forKey: "rd.fadeRead") } }
+    /// Reading on the page with the player put away, like a plain ebook reader.
+    var readMode: Bool { didSet { d.set(readMode, forKey: "rd.readMode") } }
 
     var filterEnabled: Bool { didSet { d.set(filterEnabled, forKey: "rd.filterEnabled") } }
     var filterWords: [String] { didSet { d.set(filterWords, forKey: "rd.filterWords"); filterRegexCache = nil } }
@@ -158,6 +160,7 @@ final class ReaderSettings {
         theme = ReaderTheme(rawValue: d.string(forKey: "rd.theme") ?? "") ?? .paper
         follow = d.object(forKey: "rd.follow") as? Bool ?? true
         fadeRead = d.object(forKey: "rd.fadeRead") as? Bool ?? true
+        readMode = d.object(forKey: "rd.readMode") as? Bool ?? false
         filterEnabled = d.object(forKey: "rd.filterEnabled") as? Bool ?? true
         filterWords = d.stringArray(forKey: "rd.filterWords") ?? []
         pronunciationRules = (d.data(forKey: "rd.pronunciation")).flatMap { try? JSONDecoder().decode([PronunciationRule].self, from: $0) } ?? []

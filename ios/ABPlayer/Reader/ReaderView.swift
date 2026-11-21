@@ -18,6 +18,8 @@ struct ReaderView: View {
     @State private var showCast = false
     @State private var currentVisible = true
     @State private var catchUp = 0
+    /// Listening full screen: just the page and a play/pause button (a tap toggles it).
+    @State private var fullScreen = false
 
     private var palette: ReaderPalette { ReaderPalette.resolve(settings.theme, scheme) }
 
@@ -31,10 +33,12 @@ struct ReaderView: View {
                     follow: settings.follow, fade: settings.fadeRead,
                     palette: p, font: settings.font, size: settings.fontSize, rules: settings.rules,
                     jumpCount: reader.jumpCount, catchUp: catchUp, readMode: settings.readMode,
-                    onTap: { reader.seek($0.ch, $0.s) },
+                    fullScreen: fullScreen && !settings.readMode,
+                    onTap: { fullScreen.toggle() },
                     onDoubleTap: { place in
-                        // Start reading from the sentence that was double-tapped.
+                        // Read from the sentence that was double-tapped, playing or not.
                         reader.seek(place.ch, place.s)
+                        settings.follow = true
                         if reader.state == .idle { reader.play() }
                     },
                     onUserScroll: { if settings.follow { settings.follow = false } },
@@ -42,7 +46,12 @@ struct ReaderView: View {
                     onReadPosition: { if reader.state == .idle { reader.seek($0.ch, $0.s) } }
                 )
                 .ignoresSafeArea(edges: .bottom)
-                .safeAreaInset(edge: .top) { topBar(book: book, chapter: chapter, p) }
+                // Full screen fades the bar but keeps its space, so the page doesn't jump.
+                .safeAreaInset(edge: .top) {
+                    topBar(book: book, chapter: chapter, p)
+                        .opacity(fullScreen && !settings.readMode ? 0 : 1)
+                        .allowsHitTesting(!(fullScreen && !settings.readMode))
+                }
 
                 if settings.readMode {
                     listenButton(p)
@@ -63,8 +72,14 @@ struct ReaderView: View {
                             }
                             .transition(.opacity)
                         }
-                        PlayerCard(palette: p, showVoice: $showVoice, showCast: $showCast, onRead: enterReadMode)
-                            .frame(maxWidth: ReadingTextView.measure + 40)
+                        if fullScreen {
+                            fullScreenPlayButton(p)
+                                .transition(.opacity)
+                        } else {
+                            PlayerCard(palette: p, showVoice: $showVoice, showCast: $showCast, onRead: enterReadMode)
+                                .frame(maxWidth: ReadingTextView.measure + 40)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
                     .transition(.move(edge: .bottom))
                 }
@@ -88,11 +103,32 @@ struct ReaderView: View {
         .animation(.easeInOut(duration: 0.25), value: settings.readMode)
         .animation(.easeInOut(duration: 0.2), value: currentVisible)
         .animation(.easeInOut(duration: 0.2), value: settings.follow)
+        .animation(.easeInOut(duration: 0.25), value: fullScreen)
+    }
+
+    /// Full screen's only control.
+    private func fullScreenPlayButton(_ p: ReaderPalette) -> some View {
+        Button { reader.togglePlay() } label: {
+            ZStack {
+                Circle().fill(Color(p.lamp)).frame(width: 62, height: 62)
+                    .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+                if reader.state == .preparing {
+                    ProgressView().tint(Color(p.paper))
+                } else {
+                    Image(systemName: reader.state == .idle ? "play.fill" : "pause.fill")
+                        .font(.title2).foregroundStyle(Color(p.paper))
+                }
+            }
+        }
+        .accessibilityLabel(reader.state == .idle ? "Play" : "Pause")
+        .accessibilityHint("Tap the page to bring back the player")
+        .padding(.bottom, 10)
     }
 
     /// Puts the player away so the book can be read on the page, silently.
     private func enterReadMode() {
         if reader.state != .idle { reader.pause() }
+        fullScreen = false
         settings.readMode = true
     }
 
@@ -410,7 +446,10 @@ struct BookTextView: UIViewRepresentable {
     let jumpCount: Int
     let catchUp: Int
     let readMode: Bool
-    let onTap: (BookPlace) -> Void
+    /// Listening with only the play/pause button showing.
+    let fullScreen: Bool
+    /// A single tap on the page while listening.
+    let onTap: () -> Void
     let onDoubleTap: (BookPlace) -> Void
     let onUserScroll: () -> Void
     let onVisibility: (Bool) -> Void
@@ -418,6 +457,8 @@ struct BookTextView: UIViewRepresentable {
     let onReadPosition: (BookPlace) -> Void
 
     static func bottomInset(_ readMode: Bool) -> CGFloat { readMode ? 110 : 240 }
+    /// How much of the bottom of the screen the controls cover.
+    var coveredBottom: CGFloat { readMode || fullScreen ? 100 : 230 }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -788,11 +829,14 @@ struct BookTextView: UIViewRepresentable {
             var visible = false
             if loaded, let r = rect(i) {
                 let top = tv.contentOffset.y + tv.adjustedContentInset.top
-                visible = r.minY > top + 20 && r.maxY < tv.contentOffset.y + tv.bounds.height - 230
+                visible = r.minY > top + 20 && r.maxY < tv.contentOffset.y + tv.bounds.height - v.coveredBottom
             }
             if visible != lastVisible {
                 lastVisible = visible
-                v.onVisibility(visible)
+                // Often called from updateUIView, where a state change made directly is
+                // dropped (and, with lastVisible already moved on, never retried): this is
+                // why the sentence could read on below the screen with no way back to it.
+                DispatchQueue.main.async { v.onVisibility(visible) }
             }
         }
 
@@ -824,11 +868,10 @@ struct BookTextView: UIViewRepresentable {
             return ranges.firstIndex { NSLocationInRange(idx, $0) || idx == NSMaxRange($0) }.flatMap(place(at:))
         }
 
-        /// One tap moves the place to the sentence.
+        /// One tap, while listening, toggles full screen.
         @objc func tapped(_ g: UITapGestureRecognizer) {
-            guard let v = parent, let s = sentence(at: g) else { return }
-            suppressScroll = true   // a tap doesn't scroll the text
-            v.onTap(s)
+            guard let v = parent, !v.readMode else { return }
+            v.onTap()
         }
 
         /// Two taps move there and start reading.

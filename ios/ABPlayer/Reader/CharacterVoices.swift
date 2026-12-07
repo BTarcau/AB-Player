@@ -13,6 +13,8 @@ struct CastCharacter: Codable, Hashable, Identifiable {
     var lines = 0
     /// Kokoro voice id; nil reads this character in the narrator's voice.
     var voice: String?
+    /// Phonon voice, used instead when the characters are read in Phonon.
+    var phononVoice: String?
     var id: String { name }
 }
 
@@ -25,6 +27,8 @@ struct BookCast: Codable {
     /// Per chapter, per paragraph: dialogue the rules weren't sure of (Claude hasn't checked it).
     var uncertain: [[Bool]]
     var enabled = true
+    /// The busiest character (usually the one telling the story) reads in the narrator's voice.
+    var narratorIsMain: Bool?
     /// Lines Claude checked, and what it cost.
     var claudeLines = 0
     var claudeCost = 0.0
@@ -71,6 +75,28 @@ enum CastVoices {
         let n = c.name.lowercased()
         if ["a", "ie", "ine", "elle", "ette", "een", "lyn", "beth", "ah"].contains(where: { n.hasSuffix($0) }) { return .female }
         return .male
+    }
+
+    /// Phonon's own narrator voices, by gender (from its voice catalog).
+    static let phononMale = ["Miles", "Preston", "Trevor", "Russell", "Easton", "Hugh", "Edwin", "Toby", "Alfie",
+                             "Spencer", "Teddy", "Micah"]
+    static let phononFemale = ["Harper", "Juniper", "Everly", "Hadley", "Delia", "Zoey", "Maeve", "Imogen", "Pippa",
+                               "Bryony", "Lottie", "Freya", "Elodie-Rose"]
+
+    /// The same as `assign`, with Phonon's voices, skipping the narrator's.
+    static func assignPhonon(_ characters: inout [CastCharacter], narrator: String?) {
+        var used = Set(characters.compactMap(\.phononVoice))
+        if let narrator { used.insert(narrator) }
+        var m = phononMale.filter { !used.contains($0) }.makeIterator()
+        var f = phononFemale.filter { !used.contains($0) }.makeIterator()
+        var mi = 0, fi = 0
+        for i in characters.indices where characters[i].phononVoice == nil {
+            if guess(characters[i]) == .female {
+                characters[i].phononVoice = f.next() ?? phononFemale[fi % phononFemale.count]; fi += 1
+            } else {
+                characters[i].phononVoice = m.next() ?? phononMale[mi % phononMale.count]; mi += 1
+            }
+        }
     }
 
     /// A different voice for each character, by gender, the busiest first,
@@ -164,8 +190,46 @@ final class CastStore {
 
     func setVoice(_ character: String, _ voice: String?) {
         guard let id = bookID, let i = cast?.characters.firstIndex(where: { $0.name == character }) else { return }
-        cast?.characters[i].voice = voice
+        if ReaderSettings.shared.phononCharacters {
+            // nil is the narrator's voice; Phonon voices are kept apart from the Kokoro ones.
+            cast?.characters[i].phononVoice = voice ?? ""
+        } else {
+            cast?.characters[i].voice = voice
+        }
         save(id)
+    }
+
+    /// The characters' engine changed: give out voices if needed and remake the clips.
+    func refresh() {
+        guard let id = bookID else { return }
+        assignPhononVoices()
+        changed?(id)
+    }
+
+    func setNarratorIsMain(_ on: Bool) {
+        guard let id = bookID, cast != nil else { return }
+        cast?.narratorIsMain = on
+        save(id)
+    }
+
+    /// Phonon voices for anyone who hasn't one yet, when the characters are read in Phonon.
+    func assignPhononVoices() {
+        guard let id = bookID, var c = cast else { return }
+        let settings = ReaderSettings.shared
+        guard settings.phononCharacters, c.characters.contains(where: { $0.phononVoice == nil }) else { return }
+        CastVoices.assignPhonon(&c.characters, narrator: settings.source == .phonon ? settings.phononVoice : nil)
+        cast = c
+        save(id)
+    }
+
+    /// A character's voice in the engine the characters are read in: a Kokoro id,
+    /// or "phonon:" and a Phonon voice. Nil reads them in the narrator's voice.
+    func voiceID(_ c: CastCharacter) -> String? {
+        if ReaderSettings.shared.phononCharacters {
+            guard let v = c.phononVoice, !v.isEmpty else { return nil }
+            return "phonon:" + v
+        }
+        return c.voice
     }
 
     func remove(_ id: UUID) {
@@ -176,16 +240,21 @@ final class CastStore {
 
     // MARK: For the reader
 
-    /// The voice for each sentence: a Kokoro voice id for a character's line,
-    /// nil for the narrator. Empty when character voices are off.
+    /// The voice for each sentence: a character's voice (see `voiceID`) for their
+    /// line, nil for the narrator. Empty when character voices are off.
     func sentenceVoices(_ id: UUID, chapters: [TextChapter]) -> [[String?]] {
         load(id, chapters: chapters)
-        guard bookID == id, let cast, cast.enabled, cast.fits(chapters), KokoroEngine.unavailableReason == nil else { return [] }
+        assignPhononVoices()
+        let phonon = ReaderSettings.shared.phononCharacters
+        guard bookID == id, let cast, cast.enabled, cast.fits(chapters),
+              (phonon ? PhononEngine.unavailableReason : KokoroEngine.unavailableReason) == nil else { return [] }
+        let skipMain = cast.narratorIsMain == true
         return chapters.enumerated().map { ci, chapter in
             var out = [String?](repeating: nil, count: chapter.sentences.count)
             for p in chapter.paragraphStarts.indices {
                 let who = cast.speakers[ci][p]
-                guard cast.characters.indices.contains(who), let voice = cast.characters[who].voice else { continue }
+                guard cast.characters.indices.contains(who), !(skipMain && who == 0),
+                      let voice = voiceID(cast.characters[who]) else { continue }
                 // Only the sentences with speech in them; narration around the
                 // quote stays with the narrator unless it's in the same sentence.
                 var inQuote = false

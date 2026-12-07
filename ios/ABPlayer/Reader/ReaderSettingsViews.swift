@@ -186,7 +186,7 @@ struct ReaderSettingsSections: View {
         switch settings.source {
         case .kokoro: return friendlyVoiceName(settings.kokoroVoice).name
         case .device: return DeviceVoice.voices().first { $0.id == settings.deviceVoice }?.name ?? "Default"
-        case .pocket: return settings.pocketVoice.capitalized
+        case .phonon: return settings.phononVoice
         }
     }
 
@@ -196,8 +196,8 @@ struct ReaderSettingsSections: View {
             return KokoroEngine.unavailableReason ?? "Kokoro runs on this \(ThisDevice.name)'s Neural Engine. Nothing is sent anywhere, it works offline, and it keeps reading ahead while the screen is locked."
         case .device:
             return "Apple's built-in voices. Kokoro sounds more natural."
-        case .pocket:
-            return PocketEngine.unavailableReason ?? "A narrator's voice, copied by Pocket TTS on this \(ThisDevice.name)'s processor. Nothing is sent anywhere and it works offline."
+        case .phonon:
+            return PhononEngine.unavailableReason ?? "Gradium's Phonon, on this \(ThisDevice.name)'s Neural Engine. Nothing is sent anywhere and it works offline. Voices cloned in Gradium Studio can be added under Voice & speed."
         }
     }
 }

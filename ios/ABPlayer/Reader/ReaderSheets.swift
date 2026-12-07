@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import SwiftUI
 
 // MARK: - Contents and search
@@ -195,6 +196,8 @@ struct VoiceSheet: View {
     @Environment(VoiceStatus.self) private var status
     @Environment(\.dismiss) private var dismiss
     @State private var fineSpeed = 1.0
+    @State private var addingPhononVoice = false
+    @State private var phononVoices = PhononEngine.voices
 
     var body: some View {
         @Bindable var settings = settings
@@ -237,16 +240,23 @@ struct VoiceSheet: View {
                                 reader.clearAudio()
                             }
                         }
-                    } else if settings.source == .pocket {
-                        if let reason = PocketEngine.unavailableReason {
+                    } else if settings.source == .phonon {
+                        if let reason = PhononEngine.unavailableReason {
                             Text(reason).foregroundStyle(.secondary)
                         }
-                        ForEach(PocketEngine.voices, id: \.self) { id in
-                            row(id.capitalized, "Cloned narrator · Pocket TTS", selected: settings.pocketVoice == id) {
-                                settings.pocketVoice = id
+                        ForEach(phononVoices.filter { !PhononEngine.isCharacterVoice($0) }, id: \.self) { id in
+                            row(id, "Narrator · Phonon", selected: settings.phononVoice == id) {
+                                settings.phononVoice = id
                                 reader.clearAudio()
                             }
                         }
+                        ForEach(phononVoices.filter(PhononEngine.isCharacterVoice), id: \.self) { id in
+                            row(id, "Character · Phonon", selected: settings.phononVoice == id) {
+                                settings.phononVoice = id
+                                reader.clearAudio()
+                            }
+                        }
+                        Button("Add a voice file…", systemImage: "plus.circle") { addingPhononVoice = true }
                     } else {
                         ForEach(DeviceVoice.voices()) { v in
                             row(v.name, v.detail, selected: settings.deviceVoice == v.id) {
@@ -259,6 +269,9 @@ struct VoiceSheet: View {
                     Text("Voice")
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
+                        if settings.source == .phonon {
+                            Text("To add your own voice, clone it in Gradium Studio, choose ⋮ › Download for Phonon, and pick the .safetensors file here.")
+                        }
                         if settings.source == .device {
                             Text("Better voices can be downloaded in the \(ThisDevice.name)'s Settings › Accessibility › Spoken Content › Voices.")
                         }
@@ -270,6 +283,19 @@ struct VoiceSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { fineSpeed = settings.speed }
+            .fileImporter(isPresented: $addingPhononVoice,
+                          allowedContentTypes: [UTType(filenameExtension: "safetensors") ?? .data, .data]) { result in
+                guard case .success(let url) = result else { return }
+                do {
+                    let name = try PhononEngine.shared.addVoice(from: url)
+                    phononVoices = PhononEngine.voices
+                    settings.phononVoice = name
+                    reader.clearAudio()
+                    status.line = "Added the \(name) voice."
+                } catch {
+                    status.line = error.localizedDescription
+                }
+            }
         }
     }
 

@@ -1,5 +1,5 @@
 {
-  "originHash" : "6f47da01bf0877b9646ebe7089050b338198a31ca760ba76796c19f0e8fa419f",
+  "originHash" : "bb4005b0bd6ff7f1cecb5f648edc7bf957b411093edde99932c81435dd28a0e3",
   "pins" : [
     {
       "identity" : "kokoro-coreml",
@@ -28,30 +28,21 @@
       }
     },
     {
-      "identity" : "onnxruntime-libs",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/csukuangfj/onnxruntime-libs",
-      "state" : {
-        "revision" : "8ebc5ebf92190903c274a7621ba4c96a732335ec",
-        "version" : "1.28.2"
-      }
-    },
-    {
-      "identity" : "sherpa-onnx",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/k2-fsa/sherpa-onnx",
-      "state" : {
-        "revision" : "af2d8d81dbfa61c4cea4c568da78f3982edca005",
-        "version" : "2.0.1"
-      }
-    },
-    {
       "identity" : "swift-numerics",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-numerics",
       "state" : {
         "revision" : "0c0290ff6b24942dadb83a929ffaaa1481df04a2",
         "version" : "1.1.1"
+      }
+    },
+    {
+      "identity" : "xn-ptts",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/gradium-ai/xn-ptts.git",
+      "state" : {
+        "revision" : "c59d579471b6fb5d90bff307ed109b55b6e2c294",
+        "version" : "0.8.1"
       }
     },
     {

@@ -8,14 +8,9 @@ struct AcknowledgementsView: View {
     }
 
     private let credits: [Credit] = [
-        Credit(name: "Pocket TTS", license: "CC BY 4.0",
-               detail: "The cloned narrator voices use Pocket TTS by Kyutai (kyutai.org). This app runs an int8 ONNX export of the model (by KevinAHM, packaged by the sherpa-onnx project); the model itself is unchanged apart from that conversion.",
-               url: "https://github.com/kyutai-labs/pocket-tts"),
-        Credit(name: "sherpa-onnx", license: "Apache-2.0",
-               detail: "Runs Pocket TTS on this device. By the k2-fsa project (Xiaomi Corporation and contributors).",
-               url: "https://github.com/k2-fsa/sherpa-onnx"),
-        Credit(name: "ONNX Runtime", license: "MIT", detail: "By Microsoft. Used by sherpa-onnx.",
-               url: "https://github.com/microsoft/onnxruntime"),
+        Credit(name: "Phonon", license: "Apache-2.0",
+               detail: "The Phonon voices: Phonon 31m by Gradium (gradium.ai), with its English voices, run on the Neural Engine by Gradium's own library (MIT or Apache-2.0).",
+               url: "https://github.com/gradium-ai/xn-ptts"),
         Credit(name: "Kokoro-82M", license: "Apache-2.0", detail: "The Kokoro voices, by hexgrad.",
                url: "https://huggingface.co/hexgrad/Kokoro-82M"),
         Credit(name: "kokoro-coreml", license: "Apache-2.0", detail: "Runs Kokoro on the Neural Engine. By Matt Mireles.",

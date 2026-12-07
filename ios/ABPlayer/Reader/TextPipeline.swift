@@ -62,7 +62,9 @@ enum TextPipeline {
     // ends the sentence ("..."), otherwise it becomes "…", which doesn't.
     private static let spacedEllipsisBeforeCapitalRE = regex(#"\.(?:\s\.){2,}(?=\s+["'“‘]?[A-Z])"#)
     private static let spacedEllipsisRE = regex(#"\.(?:\s\.){2,}"#)
-    private static let sentenceRE = regex(#"[^.!?]+[.!?]+[)\]'"’”]*(?:\s+|$)|[^.!?]+$"#)
+    /// A sentence end: punctuation (and any closing quotes or brackets) before a space.
+    /// Punctuation not followed by a space ("7.3", "www.site.com") doesn't end one.
+    private static let sentenceEndRE = regex(#"[.!?]+[)\]'"’”]*(?=\s)"#)
 
     static let dialogueTagVerbs = "said|asked|replied|answered|cried|shouted|whispered|muttered|exclaimed|continued|added|began|called|retorted|murmured|sighed|snapped|gasped|sobbed|roared|growled|chuckled|laughed|wondered|declared|announced|remarked|grumbled|protested|went on"
 
@@ -92,8 +94,16 @@ enum TextPipeline {
             ns.replaceCharacters(in: m.range(at: 1), with: punct == "?" ? "\u{2}" : "\u{3}")
         }
         cleaned = ns as String
-        var rough = matches(cleaned, sentenceRE)
-        if rough.isEmpty { rough = [cleaned] }
+        // Cut at each sentence end, so every character lands in some sentence.
+        var rough: [String] = []
+        let full = cleaned as NSString
+        var start = 0
+        for m in sentenceEndRE.matches(in: cleaned, range: NSRange(location: 0, length: full.length)) {
+            let end = m.range.location + m.range.length
+            rough.append(full.substring(with: NSRange(location: start, length: end - start)))
+            start = end
+        }
+        rough.append(full.substring(from: start))
         let restored = rough.map {
             $0.trimmingCharacters(in: .whitespaces)
                 .replacingOccurrences(of: "\u{1}", with: ".")
@@ -129,7 +139,7 @@ enum TextPipeline {
     // MARK: Speech-only rewrites
 
     private static let titleExpansions = [
-        "Mr": "Mister", "Mrs": "Missus", "Dr": "Doctor", "Prof": "Professor",
+        "Mr": "Mister", "Mrs": "Missus", "Ms": "Miz", "Dr": "Doctor", "Prof": "Professor",
         "Gen": "General", "Col": "Colonel", "Capt": "Captain", "Lt": "Lieutenant",
         "Sgt": "Sergeant", "Rev": "Reverend", "Sr": "Senior", "Jr": "Junior",
     ]
@@ -137,8 +147,9 @@ enum TextPipeline {
     private static let dialogueCommaRE = regex(#",(\s*['"’”]+)(\s+)(?=(?:\w+\s+)?(?:\#(dialogueTagVerbs))\b)"#, .caseInsensitive)
 
     /// What the voice is given for a sentence: pronunciation rules, spoken titles,
-    /// filtered words removed, and pause cues the voice understands.
-    static func speechText(_ text: String, _ settings: TextRules) -> String {
+    /// filtered words removed, and pause cues the voice understands. Phonon reads
+    /// `"Yep," Torstyn said.` well as it is, so for it the comma stays.
+    static func speechText(_ text: String, _ settings: TextRules, keepDialogueComma: Bool = false) -> String {
         var out = applyPronunciation(text, settings.pronunciationRules)
         let ns = NSMutableString(string: out)
         for m in titleRE.matches(in: out, range: NSRange(location: 0, length: ns.length)).reversed() {
@@ -153,7 +164,7 @@ enum TextPipeline {
         // Em dashes and "(" get a comma: a pause cue the voice knows.
         out = out.replacingOccurrences(of: #"\s*—\s*"#, with: ", ", options: .regularExpression)
             .replacingOccurrences(of: "(", with: ", ")
-        return replace(out, dialogueCommaRE, "$1$2")
+        return keepDialogueComma ? out : replace(out, dialogueCommaRE, "$1$2")
     }
 
     static func applyPronunciation(_ text: String, _ rules: [PronunciationRule]) -> String {

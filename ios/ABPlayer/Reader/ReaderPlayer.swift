@@ -71,10 +71,10 @@ final class ReaderPlayer: RemoteTarget {
         }
         center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                // The cloned voice's model is the biggest thing the app holds; let it go
+                // Phonon's model is the biggest thing the app holds after Kokoro; let it go
                 // unless it's reading right now.
-                guard let self, self.settings.source != .pocket || self.state == .idle else { return }
-                PocketEngine.shared.unload()
+                guard let self else { return }
+                if !self.usesPhonon || self.state == .idle { PhononEngine.shared.unload() }
             }
         }
         center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
@@ -89,18 +89,22 @@ final class ReaderPlayer: RemoteTarget {
     }
 
     private var hasCharacterVoices: Bool { lineVoices.contains { $0.contains { $0 != nil } } }
+    /// The engine the characters' lines are read with.
+    private var characterEngine: VoiceSource { settings.phononCharacters ? .phonon : .kokoro }
+    /// Whether anything being read needs Phonon: the narrator, or the characters.
+    private var usesPhonon: Bool { settings.source == .phonon || (settings.phononCharacters && hasCharacterVoices) }
     private static let charactersLoading = "Getting the character voices ready; the narrator reads their lines until then."
     @ObservationIgnored private var warming = false
 
     /// Loads Kokoro in the background as soon as a book with character voices
     /// is open, so pressing play doesn't wait for it.
     private func warmCharacterVoices() {
-        guard hasCharacterVoices, KokoroEngine.unavailableReason == nil, !KokoroEngine.shared.isLoaded, !warming else { return }
+        guard hasCharacterVoices, characterEngine == .kokoro, KokoroEngine.unavailableReason == nil, !KokoroEngine.shared.isLoaded, !warming else { return }
         warming = true
         Task {
             let started = Date()
             try? await Task.detached(priority: .userInitiated) { try await KokoroEngine.shared.prepare(voice: CastVoices.male[0]) }.value
-            PocketLog.write(String(format: "character voices (Kokoro) loaded in %.1f s", Date().timeIntervalSince(started)))
+            VoiceLog.write(String(format: "character voices (Kokoro) loaded in %.1f s", Date().timeIntervalSince(started)))
             warming = false
             if status.line == Self.charactersLoading { status.line = "" }
             // Lines already made in the narrator's voice are remade in the characters' own.
@@ -337,7 +341,7 @@ final class ReaderPlayer: RemoteTarget {
     private func releaseMemoryWhileSuspended() {
         guard state == .idle, UIApplication.shared.applicationState == .background else { return }
         dropAll()
-        PocketEngine.shared.unload()
+        PhononEngine.shared.unload()
         KokoroEngine.shared.unload()
     }
 
@@ -360,7 +364,7 @@ final class ReaderPlayer: RemoteTarget {
         let wasPlaying = state != .idle
         stopAudio()
         dropAll()
-        if settings.source != .pocket { PocketEngine.shared.unload() }
+        if !usesPhonon { PhononEngine.shared.unload() }
         if wasPlaying { speakCurrent(continuing: false) }
     }
 
@@ -480,9 +484,9 @@ final class ReaderPlayer: RemoteTarget {
     }
 
     private func pump() {
-        // With a cloned narrator and Kokoro characters, each engine gets its own
-        // slot (they run on different hardware), so lines waiting on one never hold up the other.
-        let mixing = settings.source != .kokoro && !lineVoices.isEmpty
+        // With the narrator and the characters in different engines, each engine gets its own
+        // slot, so lines waiting on one never hold up the other.
+        let mixing = settings.source != characterEngine && !lineVoices.isEmpty
         func allowed(_ j: Job) -> Bool {
             guard mixing else { return true }
             let character = lineVoice(j.c, j.s) != nil
@@ -493,7 +497,7 @@ final class ReaderPlayer: RemoteTarget {
             if wait > 0 {
                 if !paceRetry {
                     paceRetry = true
-                    if settings.source == .pocket, wait >= 0.5 { PocketLog.write(String(format: "pacing: holding the next sentence %.1f s to keep background CPU at 50%%", wait)) }
+                    if wait >= 0.5 { VoiceLog.write(String(format: "pacing: holding the next sentence %.1f s to keep background CPU at 50%%", wait)) }
                     DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
                         MainActor.assumeIsolated { self?.paceRetry = false; self?.pump() }
                     }
@@ -505,17 +509,24 @@ final class ReaderPlayer: RemoteTarget {
             let run = (key: job.entry.key, chars: job.entry.chars, sentAt: Date())
             running.append(run)
             var character = lineVoice(job.c, job.s)
-            if character != nil, !KokoroEngine.shared.isLoaded, settings.source != .kokoro {
+            if let c = character, !c.hasPrefix("phonon:"), !KokoroEngine.shared.isLoaded, settings.source != .kokoro {
                 // Kokoro isn't ready yet: the narrator reads this line for now.
                 narratedCharacterKeys.insert(run.key)
                 character = nil
             }
             if character != nil { characterKeys.insert(run.key) }
-            let text = TextPipeline.speechText(chapters[job.c].sentences[job.s], settings.rules)
+            let text = TextPipeline.speechText(chapters[job.c].sentences[job.s], settings.rules,
+                                               keepDialogueComma: character.map { $0.hasPrefix("phonon:") } ?? (settings.source == .phonon))
             let gap = settings.gapMs
             var source = settings.source, voice = settings.currentVoice, speed = settings.voiceSpeed
-            if let character { source = .kokoro; voice = character; speed = settings.speed }
-            let logCharacter = character != nil && settings.source != .kokoro
+            if let character {
+                if character.hasPrefix("phonon:") {
+                    source = .phonon; voice = String(character.dropFirst("phonon:".count)); speed = 1
+                } else {
+                    source = .kokoro; voice = character; speed = settings.speed
+                }
+            }
+            let logCharacter = character != nil && settings.source != characterEngine
             Task {
                 let result: Result<Clip, Error> = await Task.detached {
                     do {
@@ -525,7 +536,7 @@ final class ReaderPlayer: RemoteTarget {
                     } catch { return .failure(error) }
                 }.value
                 if logCharacter {
-                    PocketLog.write(String(format: "character line %d chars (%@): ready after %.2f s", text.count, voice, Date().timeIntervalSince(run.sentAt)))
+                    VoiceLog.write(String(format: "character line %d chars (%@): ready after %.2f s", text.count, voice, Date().timeIntervalSince(run.sentAt)))
                 }
                 self.finished(run, job.entry, result, speed: speed)
             }
@@ -535,8 +546,8 @@ final class ReaderPlayer: RemoteTarget {
     private func finished(_ run: (key: String, chars: Int, sentAt: Date), _ e: Entry, _ result: Result<Clip, Error>, speed: Double) {
         let now = Date()
         running.removeAll { $0.key == run.key && $0.sentAt == run.sentAt }
-        // Kokoro's character lines don't teach the narrator's timing.
-        let character = characterKeys.remove(run.key) != nil && settings.source != .kokoro
+        // Character lines in another engine don't teach the narrator's timing.
+        let character = characterKeys.remove(run.key) != nil && settings.source != characterEngine
         if case .success(let clip) = result, !character {
             learnGenTime(chars: run.chars, seconds: now.timeIntervalSince(max(run.sentAt, lastGenDone)))
             // Learn how fast this voice reads, so the time estimates fit it.
@@ -616,7 +627,7 @@ final class ReaderPlayer: RemoteTarget {
         switch settings.source {
         case .kokoro: return "kokoro neural engine"
         case .device: return "device"
-        case .pocket: return "pocket cpu"
+        case .phonon: return "phonon neural engine"
         }
     }
 
@@ -705,7 +716,7 @@ final class ReaderPlayer: RemoteTarget {
         guard await ensureNarratorReady() else { return false }
         // Don't wait for Kokoro: after an app update iOS takes about a minute to
         // get it ready, so until then the narrator reads the characters' lines too.
-        if hasCharacterVoices, !KokoroEngine.shared.isLoaded, KokoroEngine.unavailableReason == nil, settings.source != .kokoro {
+        if hasCharacterVoices, characterEngine == .kokoro, !KokoroEngine.shared.isLoaded, KokoroEngine.unavailableReason == nil, settings.source != .kokoro {
             warmCharacterVoices()
             if status.line.isEmpty { status.line = Self.charactersLoading }
         }
@@ -736,16 +747,17 @@ final class ReaderPlayer: RemoteTarget {
         case .device:
             if settings.deviceVoice.isEmpty { settings.deviceVoice = DeviceVoice.defaultVoiceID() }
             return true
-        case .pocket:
-            if let reason = PocketEngine.unavailableReason {
+        case .phonon:
+            if let reason = PhononEngine.unavailableReason {
                 return await fallBack(from: VoiceError.unavailable(reason))
             }
-            if !PocketEngine.voices.contains(settings.pocketVoice) { settings.pocketVoice = PocketEngine.voices[0] }
-            guard !PocketEngine.shared.isLoaded else { return true }
-            let loading = "Loading the \(settings.pocketVoice.capitalized) voice…"
+            let voices = PhononEngine.voices
+            if !voices.contains(settings.phononVoice) { settings.phononVoice = voices.contains("Miles") ? "Miles" : voices.first ?? "default" }
+            guard !PhononEngine.shared.isLoaded else { return true }
+            let loading = "Loading the \(settings.phononVoice) voice…"
             status.line = loading
             do {
-                try await PocketEngine.shared.prepare(voice: settings.pocketVoice)
+                try await PhononEngine.shared.prepare(voice: settings.phononVoice)
                 if status.line == loading { status.line = "" }
                 return true
             } catch {
@@ -754,14 +766,15 @@ final class ReaderPlayer: RemoteTarget {
         }
     }
 
-    /// The cloned voice couldn't run: carry on with Kokoro (or Apple's voice)
+    /// Phonon couldn't run: carry on with Kokoro (or Apple's voice)
     /// rather than stopping, and say why.
     private func fallBack(from error: Error) async -> Bool {
+        let name = settings.phononVoice
         let to: VoiceSource = KokoroEngine.unavailableReason == nil ? .kokoro : .device
         settings.source = to
-        PocketEngine.shared.unload()
+        PhononEngine.shared.unload()
         let ready = await ensureNarratorReady()
-        status.line = "The \(settings.pocketVoice.capitalized) voice couldn't run (\(error.localizedDescription)), so \(to.label) is reading."
+        status.line = "The \(name) voice couldn't run (\(error.localizedDescription)), so \(to.label) is reading."
         return ready
     }
 
@@ -769,7 +782,7 @@ final class ReaderPlayer: RemoteTarget {
         switch source {
         case .kokoro: return try await KokoroEngine.shared.generate(text: text, voice: voice, speed: speed)
         case .device: return try await DeviceVoice.shared.generate(text: text, voiceID: voice, speed: speed)
-        case .pocket: return try await PocketEngine.shared.generate(text: text, voice: voice)
+        case .phonon: return try await PhononEngine.shared.generate(text: text, voice: voice)
         }
     }
 
@@ -791,7 +804,7 @@ final class ReaderPlayer: RemoteTarget {
         let began = Date()
         let (c, i) = (ch, s)
         let stalled = cache[key(c, i)]?.clip == nil
-        if settings.source == .pocket, continuing, stalled { gapSince = Date() }
+        if settings.source == .phonon, continuing, stalled { gapSince = Date() }
         Task {
             guard await ensureReady() else {
                 if myToken == token { stopAudio(); state = .idle; engine.pause() }
@@ -809,7 +822,7 @@ final class ReaderPlayer: RemoteTarget {
             } catch {
                 guard myToken == token else { return }
                 failuresInARow += 1
-                if failuresInARow >= 3, settings.source == .pocket {
+                if failuresInARow >= 3, settings.source == .phonon {
                     failuresInARow = 0
                     dropAll()
                     if await fallBack(from: error), myToken == token { speakCurrent(continuing: false) }
@@ -835,7 +848,7 @@ final class ReaderPlayer: RemoteTarget {
                 guard await waitForHeadStart(myToken) else { return }
             }
             if !continuing {
-                PocketLog.write(String(format: "start: first sentence ready after %.1f s, playing after %.1f s", clipReady.timeIntervalSince(began), Date().timeIntervalSince(began)))
+                VoiceLog.write(String(format: "start: first sentence ready after %.1f s, playing after %.1f s", clipReady.timeIntervalSince(began), Date().timeIntervalSince(began)))
             }
             if status.line.hasPrefix("Buffering") || status.line == "Generating…" || status.line.hasPrefix("Voice generation failed") { status.line = "" }
             failuresInARow = 0
@@ -845,12 +858,12 @@ final class ReaderPlayer: RemoteTarget {
 
     private func schedule(_ clip: Clip, myToken: Int, lastText: String) {
         if let since = gapSince {
-            PocketLog.write(String(format: "GAP: %.2f s of silence waiting for the next sentence", Date().timeIntervalSince(since)))
+            VoiceLog.write(String(format: "GAP: %.2f s of silence waiting for the next sentence", Date().timeIntervalSince(since)))
             gapSince = nil
         }
-        if settings.source == .pocket {
+        if settings.source == .phonon {
             let ready = cache.values.filter { $0.clip != nil }.count
-            PocketLog.write(String(format: "playing %d.%d (%.1f s); %d clips ready, %d queued", ch, s, clip.duration, ready, queue.count))
+            VoiceLog.write(String(format: "playing %d.%d (%.1f s); %d clips ready, %d queued", ch, s, clip.duration, ready, queue.count))
         }
         startEngine()
         clipStartSample = currentSample()
@@ -912,10 +925,18 @@ final class ReaderPlayer: RemoteTarget {
     // MARK: Voice preview
 
     func preview(_ text: String, kokoroVoice: String? = nil) {
-        let speech = TextPipeline.speechText(text, settings.rules)
+        let phononCharacter = kokoroVoice?.hasPrefix("phonon:") == true
+        let speech = TextPipeline.speechText(text, settings.rules,
+                                             keepDialogueComma: phononCharacter || (kokoroVoice == nil && settings.source == .phonon))
         var source = settings.source, voice = settings.currentVoice, speed = settings.voiceSpeed
         let gap = settings.gapMs
-        if let kokoroVoice { source = .kokoro; voice = kokoroVoice; speed = settings.speed }
+        if let kokoroVoice {
+            if phononCharacter {
+                source = .phonon; voice = String(kokoroVoice.dropFirst("phonon:".count)); speed = 1
+            } else {
+                source = .kokoro; voice = kokoroVoice; speed = settings.speed
+            }
+        }
         if state != .idle { pause() }
         Task {
             guard await ensureReady() else { return }
@@ -933,13 +954,13 @@ final class ReaderPlayer: RemoteTarget {
         }
     }
 
-    // MARK: Pocket spike (debug builds)
+    // MARK: Voice spike (debug builds)
 
-    /// Launched with -pocketSpike: reads the last ebook aloud with the Pocket voice
+    /// Launched with -voiceSpike: reads the last ebook aloud with the Phonon voice
     /// and logs every gap, without moving the saved place in the book.
     static let spikeRun: Bool = {
         #if DEBUG
-        return ProcessInfo.processInfo.arguments.contains("-pocketSpike")
+        return ProcessInfo.processInfo.arguments.contains("-voiceSpike")
         #else
         return false
         #endif

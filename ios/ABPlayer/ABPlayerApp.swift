@@ -39,21 +39,21 @@ struct ABPlayerApp: App {
                             let voice = readerSettings.kokoroVoice
                             Task.detached(priority: .utility) { try? await KokoroEngine.shared.prepare(voice: voice) }
                         }
-                        if readerSettings.source == .pocket, PocketEngine.unavailableReason == nil {
-                            let voice = readerSettings.pocketVoice
-                            Task.detached(priority: .utility) { try? await PocketEngine.shared.prepare(voice: voice) }
+                        if readerSettings.source == .phonon, PhononEngine.unavailableReason == nil {
+                            let voice = readerSettings.phononVoice
+                            Task.detached(priority: .utility) { try? await PhononEngine.shared.prepare(voice: voice) }
                         }
                         await reader.open(lastText)
                     }
                     if ReaderPlayer.spikeRun, let lastText {
                         await reader.open(lastText)
-                        readerSettings.source = .pocket
+                        readerSettings.source = .phonon
                         if ProcessInfo.processInfo.arguments.contains("-castSpike") {
-                            // Character voices too: Kokoro for the dialogue alongside the Pocket narrator.
+                            // Character voices too.
                             await CastStore.shared.findCharacters(lastText)
-                            PocketLog.write("spike: \(CastStore.shared.cast?.characters.count ?? 0) characters, \(CastStore.shared.cast?.dialogueCount ?? 0) lines")
+                            VoiceLog.write("spike: \(CastStore.shared.cast?.characters.count ?? 0) characters, \(CastStore.shared.cast?.dialogueCount ?? 0) lines")
                         }
-                        PocketLog.write("spike: reading \(lastText.title) from chapter \(reader.chapter?.title ?? "?")")
+                        VoiceLog.write("spike: reading \(lastText.title) from chapter \(reader.chapter?.title ?? "?")")
                         reader.play()
                     }
                     await library.scanFilesFolder()

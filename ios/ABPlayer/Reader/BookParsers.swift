@@ -41,7 +41,6 @@ enum EPUBParser {
             let path = resolve(opfDir, item.href)
             guard let xml = try? zip.read(path) else { continue }
             let (paragraphs, heading) = extractText(xml)
-            guard !paragraphs.isEmpty else { continue }
             files.append((path, paragraphs, heading))
         }
         let toc = titlesByFile(loadTOC(zip: zip, opf: opf, opfDir: opfDir), readingOrder: files.map(\.path),
@@ -49,14 +48,23 @@ enum EPUBParser {
 
         // Chapters follow the contents, not the files: one chapter is often split
         // across several files, and a file with no contents entry continues the
-        // chapter before it.
+        // chapter before it. A contents entry on a file with no text (a title
+        // page that is only a picture) names the next file with text instead.
         var groups: [(title: String, paragraphs: [String])] = []
+        var pendingTitle: String?
         for (path, paragraphs, heading) in files {
+            if paragraphs.isEmpty {
+                if let title = toc[path] { pendingTitle = title }
+                continue
+            }
             if let title = toc[path] {
                 groups.append((title, []))
+            } else if let title = pendingTitle {
+                groups.append((heading ?? title, []))
             } else if groups.isEmpty {
                 groups.append((heading ?? "Front Matter", []))
             }
+            pendingTitle = nil
             groups[groups.count - 1].paragraphs += paragraphs
         }
         let chapters = groups.compactMap { TextChapter(title: $0.title, paragraphs: $0.paragraphs) }

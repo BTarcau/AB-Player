@@ -867,7 +867,11 @@ final class ReaderPlayer: RemoteTarget {
         }
         startEngine()
         clipStartSample = currentSample()
-        node.scheduleBuffer(clip.buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        // .dataRendered, not .dataPlayedBack: played-back waits out the route's output
+        // latency before firing, which is tiny on the speaker but a second or more on
+        // CarPlay (wireless especially) and over AirPlay, and every sentence then
+        // waited that long before the next one was queued.
+        node.scheduleBuffer(clip.buffer, at: nil, options: [], completionCallbackType: .dataRendered) { [weak self] _ in
             DispatchQueue.main.async { self?.clipEnded(myToken, lastText: lastText) }
         }
         if !node.isPlaying { node.play(); clipStartSample = currentSample() }
